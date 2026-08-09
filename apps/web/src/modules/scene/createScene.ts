@@ -7,6 +7,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { CSS3DObject, CSS3DRenderer } from 'three/addons/renderers/CSS3DRenderer.js';
 import { config } from '../../config/env';
+import { getQueryParam } from '../../common/queryParams';
 import {
   DEFAULT_SCENE_CONFIG,
   loadRuntimeSceneConfig,
@@ -60,6 +61,12 @@ export interface SceneHandle {
 const SCREEN_NODE_NAME = 'screen';
 const CHAT_CSS_WIDTH = 960;
 const CHAT_CSS_HEIGHT = 600;
+
+const SMALL_SCREEN_NODE_NAME = 'small_screen';
+const SMALL_SCREEN_CSS_WIDTH = 270;
+const SMALL_SCREEN_CSS_HEIGHT = 190;
+const TYPE_SPEED_MS = 60;
+const LOOP_PAUSE_MS = 1400;
 
 function toVector3(v: Vec3Tuple): THREE.Vector3 {
   return new THREE.Vector3(v.x, v.y, v.z);
@@ -219,6 +226,63 @@ export function createScene(container: HTMLElement, initialNight = false): Scene
     chatElement.style.border = 'none';
   }
 
+  const message = getQueryParam('message');
+  let smallScreenElement: HTMLDivElement | null = null;
+  let smallScreenTextEl: HTMLSpanElement | null = null;
+  if (message) {
+    if (!document.getElementById('small-screen-terminal-style')) {
+      const styleEl = document.createElement('style');
+      styleEl.id = 'small-screen-terminal-style';
+      styleEl.textContent = `
+        @keyframes small-screen-blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+        .small-screen-cursor::after {
+          content: '';
+          display: inline-block;
+          width: 6px;
+          height: 0.9em;
+          margin-left: 2px;
+          background: #4fd8b0;
+          vertical-align: text-bottom;
+          animation: small-screen-blink 0.9s steps(1) infinite;
+          box-shadow: 0 0 6px rgba(79, 216, 176, 0.7);
+        }
+      `;
+      document.head.appendChild(styleEl);
+    }
+
+    smallScreenElement = document.createElement('div');
+    smallScreenElement.style.cssText = `
+      width: 100%; height: 100%; box-sizing: border-box; padding: 10px 12px;
+      background: rgba(4, 14, 10, 0.75); color: #7fffc0;
+      font-family: "Courier New", monospace; font-size: 40px; line-height: 1.3;
+      text-shadow: 0 0 6px rgba(79, 216, 176, 0.65);
+      display: flex; align-items: center; overflow: hidden; word-break: break-word;
+    `;
+    smallScreenTextEl = document.createElement('span');
+    smallScreenTextEl.className = 'small-screen-cursor';
+    smallScreenElement.appendChild(smallScreenTextEl);
+  }
+
+  let typewriterTimeoutId: ReturnType<typeof setTimeout> | undefined;
+  function runTypewriterLoop(el: HTMLSpanElement, text: string) {
+    let i = 0;
+    el.textContent = '';
+    function typeStep() {
+      if (i < text.length) {
+        el.textContent += text.charAt(i);
+        i++;
+        typewriterTimeoutId = setTimeout(typeStep, TYPE_SPEED_MS);
+      } else {
+        typewriterTimeoutId = setTimeout(() => {
+          el.textContent = '';
+          i = 0;
+          typeStep();
+        }, LOOP_PAUSE_MS);
+      }
+    }
+    typeStep();
+  }
+
   const draco = new DRACOLoader();
   draco.setDecoderPath(`${import.meta.env.BASE_URL}draco/`);
   const gltfLoader = new GLTFLoader();
@@ -260,6 +324,40 @@ export function createScene(container: HTMLElement, initialNight = false): Scene
         chatObject.position.set(centerX, centerY, centerZ);
         chatObject.scale.set(worldWidth / CHAT_CSS_WIDTH, worldHeight / CHAT_CSS_HEIGHT, 1);
         screenMesh.add(chatObject);
+      }
+    }
+
+    const smallScreenMesh = gltf.scene.getObjectByName(SMALL_SCREEN_NODE_NAME) as
+      | THREE.Mesh
+      | undefined;
+    if (smallScreenMesh) {
+      smallScreenMesh.castShadow = false;
+      smallScreenMesh.receiveShadow = false;
+
+      const smallGeometry = smallScreenMesh.geometry;
+      smallGeometry.computeBoundingBox();
+      const smallBbox = smallGeometry.boundingBox!;
+      const smallWorldWidth = smallBbox.max.x - smallBbox.min.x;
+      const smallWorldHeight = smallBbox.max.y - smallBbox.min.y;
+      const smallCenterX = (smallBbox.min.x + smallBbox.max.x) / 2;
+      const smallCenterY = (smallBbox.min.y + smallBbox.max.y) / 2;
+      const smallCenterZ = smallBbox.max.z;
+
+      if (smallScreenElement) {
+        smallScreenElement.style.width = `${SMALL_SCREEN_CSS_WIDTH}px`;
+        smallScreenElement.style.height = `${SMALL_SCREEN_CSS_HEIGHT}px`;
+        const smallScreenObject = new CSS3DObject(smallScreenElement);
+        smallScreenObject.position.set(smallCenterX, smallCenterY, smallCenterZ);
+        smallScreenObject.scale.set(
+          smallWorldWidth / SMALL_SCREEN_CSS_WIDTH,
+          smallWorldHeight / SMALL_SCREEN_CSS_HEIGHT,
+          1,
+        );
+        smallScreenMesh.add(smallScreenObject);
+      }
+
+      if (smallScreenTextEl && message) {
+        runTypewriterLoop(smallScreenTextEl, message);
       }
     }
 
@@ -368,6 +466,7 @@ export function createScene(container: HTMLElement, initialNight = false): Scene
   function dispose() {
     disposed = true;
     cancelAnimationFrame(rafId);
+    clearTimeout(typewriterTimeoutId);
     window.removeEventListener('resize', onResize);
     draco.dispose();
     composer.dispose();
